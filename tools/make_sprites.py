@@ -32,6 +32,7 @@ PAL = {
     "B": "#8a5a3a",  # wood dark
     "l": "#fff1b8",  # warm light
     "c": "#ffffff",  # clock face
+    "w": "#fffbe0",  # sparkle
     "a": "#ff6b6b",  # angry dust (red)
     "A": "#c43a4a",  # angry dust dark
 }
@@ -378,6 +379,33 @@ door = Image.new("RGBA", (32, 16), (0, 0, 0, 0))
 door.paste(grid([(r + "." * 16)[:16] for r in DOOR_CLOSED]), (0, 0))
 door.paste(grid([(r + "." * 16)[:16] for r in DOOR_OPEN]), (16, 0))
 door.save(OUT / "door.png")
+
+# ---------- 황금 털실 공 (invincibility item), 2 frames: sparkle on / off ----------
+YARN = [
+    "................",
+    "................",
+    "........w.......",
+    ".....ooooo......",
+    "....oyyYyyo.....",
+    "...oyYyyyYyo....",
+    "...oyyYYyyyo....",
+    "..oyYyyyYyyyo...",
+    "..oyyYyyyYyyo...",
+    "..oyyyYYyyYyo...",
+    "...oYyyyYyyo....",
+    "...oyyYyyyYo....",
+    "....oyyyYyo.YY..",
+    ".....ooooo...Y..",
+    "..............Y.",
+    "................",
+]
+YARN_B = [r.replace("w", ".") for r in YARN]
+YARN_B[3] = ".....ooooo....w."
+YARN_B[2] = "..............w."[:16]
+yarn = Image.new("RGBA", (32, 16), (0, 0, 0, 0))
+yarn.paste(grid(YARN), (0, 0))
+yarn.paste(grid([(r + "." * 16)[:16] for r in YARN_B]), (16, 0))
+yarn.save(OUT / "yarn.png")
 
 # ---------- traps: spike plate (down / warning / up), trap door (closed / cracking / open) ----------
 def trap_frames():

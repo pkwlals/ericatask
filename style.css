@@ -214,4 +214,4 @@ h2 { font-size: 28px; margin: 0; }
   border-top: 3px solid var(--ink); transform: rotate(-35deg);
 }
 .title-music { position: absolute; top: 16px; right: 68px; width: 44px; height: 44px; font-size: 20px; }
-.card-new { font-size: 16px; min-height: 1em; margin: 0; color: var(--gold); }
+.card-new { font-size: 16px; min-height: 1em; margin: 0; color: var(--gold); white-space: pre-line; line-height: 1.6; }

@@ -96,5 +96,7 @@ export const sfx = {
   trapWarn: () => { tone(320, { type: "square", len: 0.05, vol: 0.18 }); tone(320, { type: "square", at: 0.12, len: 0.05, vol: 0.18 }); },
   spike: () => { noise({ len: 0.08, vol: 0.35, cutoff: 5000 }); tone(1800, { type: "square", len: 0.06, vol: 0.15, slideTo: 2400 }); },
   fall: () => tone(700, { type: "triangle", len: 0.9, vol: 0.45, slideTo: 60 }),
+  power: () => [N.C5, N.E5, N.G5, N.C6, N.E6, N.G6].forEach((f, i) => tone(f, { type: "square", at: i * 0.05, len: 0.08, vol: 0.3 })),
+  bonk: () => { tone(900, { type: "square", len: 0.08, vol: 0.35, slideTo: 1600 }); tone(1600, { type: "triangle", at: 0.06, len: 0.1, vol: 0.25 }); },
   gameOver: () => [N.G4, N.E4, N.C4, N.B3].forEach((f, i) => tone(f, { type: "triangle", at: i * 0.18, len: i === 3 ? 0.5 : 0.17, vol: 0.45 })),
 };

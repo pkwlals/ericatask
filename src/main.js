@@ -24,6 +24,8 @@ const HOLE_CYCLE = { closed: 2.5, warn: 0.6, open: 1.2 };
 const CHASER_SPEED = 3.6;  // tiles per second (Mochi: 6.5)
 const CHASER_DELAY = 3;    // seconds after the stage starts before chasers appear
 const CHASER_STUN = 2;     // seconds a chaser stops after hitting Mochi
+// 황금 털실 공: 5 s of invincibility (not against trap doors); touching an enemy then stuns it for 3 s (+200)
+const POWER = { from: 1, time: 5, stun: 3, points: 200, warn: 1 }; // "from" = first stage index that has one
 const LIGHT_RADIUS = 2.5; // tiles visible around Mochi inside a dark zone
 const DARK_FADE = 0.3; // seconds to fade in / out
 const SCORE = { cookie: 100, clear: 500, perSecond: 10, perHeart: 300, allClear: 1000 };
@@ -236,7 +238,7 @@ function buildLevel(idx, attempt = 0) {
       if (path.some(([x, y]) => fromStart[y][x] < 3 || forbidden.has(k(x, y)) || patrol.has(k(x, y)))) continue;
       path.forEach(([x, y]) => patrol.add(k(x, y)));
       if (!safeRouteExists()) { path.forEach(([x, y]) => patrol.delete(k(x, y))); continue; }
-      enemies.push({ path, i: 0, dir: 1, t: 0, px: path[0][0], py: path[0][1] });
+      enemies.push({ path, i: 0, dir: 1, t: 0, px: path[0][0], py: path[0][1], stun: 0 });
       break;
     }
   }
@@ -257,6 +259,18 @@ function buildLevel(idx, attempt = 0) {
     traps.push({ type, x: c[0], y: c[1], offset: Math.random() * cycle, last: null });
   }
 
+  // 황금 털실 공: one per stage from stage 2, placed where it is risky to fetch
+  let power = null;
+  if (idx >= POWER.from) {
+    const trapSet = new Set(traps.map((t) => k(t.x, t.y)));
+    const near = (x, y, set) => Object.values(DIRS).some(([dx, dy]) => set.has(k(x + dx, y + dy)));
+    const spots = cells
+      .filter(([x, y]) => fromStart[y][x] >= 5 && !forbidden.has(k(x, y)) && !cookieCells.has(k(x, y)) && !trapSet.has(k(x, y)))
+      .map(([x, y]) => ({ x, y, risk: (patrol.has(k(x, y)) ? 2 : 0) + (near(x, y, patrol) ? 1 : 0) + (dark[y][x] ? 2 : 0) + (near(x, y, trapSet) ? 1 : 0) + Math.random() }));
+    spots.sort((a, b) => b.risk - a.risk);
+    if (spots.length) power = { x: spots[0].x, y: spots[0].y, got: false };
+  }
+
   // chasers appear far from the start
   const far = cells.filter(([x, y]) => !(x === exit[0] && y === exit[1])).sort((a, b) => fromStart[b[1]][b[0]] - fromStart[a[1]][a[0]]);
   const chasers = [];
@@ -269,7 +283,8 @@ function buildLevel(idx, attempt = 0) {
   const variant = g.map((row) => row.map((v) => (v === WALL ? (Math.random() < 0.1 ? 4 : 2 + (Math.random() < 0.5 ? 1 : 0)) : (Math.random() < 0.5 ? 0 : 1))));
 
   return {
-    cfg, n, g, exit, key, cookies, enemies, variant, dark, zones, traps, chasers,
+    cfg, n, g, exit, key, cookies, enemies, variant, dark, zones, traps, chasers, power,
+    powerLeft: 0,
     darkness: 0,
     hasKey: false,
     timeLeft: cfg.time,
@@ -386,6 +401,13 @@ function onArrive(p) {
       sfx.cookie();
     }
   }
+  const pw = level.power;
+  if (pw && !pw.got && pw.x === p.x && pw.y === p.y) {
+    pw.got = true;
+    level.powerLeft = POWER.time;
+    toast(`✨ 무적 ${POWER.time}초!`);
+    sfx.power();
+  }
   if (!level.hasKey && p.x === level.key[0] && p.y === level.key[1]) {
     level.hasKey = true;
     $("key-icon").src = "assets/key.png";
@@ -461,6 +483,7 @@ function update(dt) {
 
   // enemies
   for (const e of L.enemies) {
+    if (e.stun > 0) { e.stun -= dt; continue; }
     e.t += dt * ENEMY_SPEED;
     while (e.t >= 1) {
       e.t -= 1;
@@ -470,7 +493,10 @@ function update(dt) {
     const a = e.path[e.i], b = e.path[Math.max(0, Math.min(e.path.length - 1, e.i + e.dir))];
     e.px = a[0] + (b[0] - a[0]) * e.t;
     e.py = a[1] + (b[1] - a[1]) * e.t;
-    if (L.invuln <= 0 && Math.hypot(e.px - p.px, e.py - p.py) < 0.7) hit("enemy");
+    if (Math.hypot(e.px - p.px, e.py - p.py) < 0.7) {
+      if (L.powerLeft > 0) bonk(e);
+      else if (L.invuln <= 0) hit("enemy");
+    }
     if (state !== "play") return;
   }
 
@@ -491,7 +517,10 @@ function update(dt) {
     }
     c.px = c.moving ? c.from[0] + (c.to[0] - c.from[0]) * c.t : c.x;
     c.py = c.moving ? c.from[1] + (c.to[1] - c.from[1]) * c.t : c.y;
-    if (L.invuln <= 0 && Math.hypot(c.px - p.px, c.py - p.py) < 0.7) { c.stun = CHASER_STUN; hit("chaser"); }
+    if (Math.hypot(c.px - p.px, c.py - p.py) < 0.7) {
+      if (L.powerLeft > 0) bonk(c);
+      else if (L.invuln <= 0) { c.stun = CHASER_STUN; hit("chaser"); }
+    }
     if (state !== "play") return;
   }
 
@@ -507,7 +536,7 @@ function update(dt) {
     }
     if (tr.x !== pcx || tr.y !== pcy) continue;
     if (st === "open") { sfx.fall(); return gameOver("구멍에 빠졌어!"); }
-    if (st === "up" && L.invuln <= 0) hit("spike");
+    if (st === "up" && L.invuln <= 0 && L.powerLeft <= 0) hit("spike");
     if (state !== "play") return;
   }
 
@@ -517,11 +546,26 @@ function update(dt) {
   music.setMuffled(inDark);
   L.darkness = Math.max(0, Math.min(1, L.darkness + (inDark ? dt : -dt) / DARK_FADE));
 
+  if (L.powerLeft > 0) {
+    L.powerLeft = Math.max(0, L.powerLeft - dt);
+    if (L.powerLeft === 0) toast("무적 끝!", 900);
+  }
+  music.setPower(L.powerLeft > 0);
   L.invuln = Math.max(0, L.invuln - dt);
   L.shake = Math.max(0, L.shake - dt);
   L.bubble = Math.max(0, L.bubble - dt);
   L.floats = L.floats.filter((f) => (f.t += dt) < 0.9);
   updateHud();
+}
+
+/** While invincible: knock an enemy out for a few seconds and score points. */
+function bonk(e) {
+  if (e.stun > 0) return;
+  e.stun = POWER.stun;
+  e.moving = false;
+  sfx.bonk();
+  addScore(POWER.points, e.px, e.py);
+  run.bonks = (run.bonks || 0) + 1;
 }
 
 const HIT_MSG = { enemy: "콜록! 먼지 뭉치에 부딪혔어", chaser: "화난 콜록이한테 잡혔어!", spike: "앗, 가시!" };
@@ -603,7 +647,12 @@ function render() {
   for (const c of L.cookies) if (!c.got) sprite(IMG.cookie, 0, 0, c.x, c.y + Math.sin(t * 3 + c.x) * 0.05);
   // enemies
   const ef = Math.floor(t * 4) % 2;
-  for (const e of L.enemies) sprite(IMG.kollok, ef * 16, 0, e.px, e.py);
+  if (L.power && !L.power.got) sprite(IMG.yarn, (Math.floor(t * 3) % 2) * 16, 0, L.power.x, L.power.y - Math.abs(Math.sin(t * 5)) * 0.15);
+  for (const e of L.enemies) {
+    ctx.globalAlpha = e.stun > 0 ? 0.45 : 1;
+    sprite(IMG.kollok, (e.stun > 0 ? 0 : ef) * 16, 0, e.px, e.py);
+    ctx.globalAlpha = 1;
+  }
   for (const c of L.chasers) {
     if (!c.active) continue;
     ctx.globalAlpha = c.stun > 0 ? 0.45 : 1;
@@ -612,6 +661,18 @@ function render() {
   }
   // player
   const p = L.player;
+  if (L.powerLeft > 0 && (L.powerLeft > POWER.warn || Math.floor(L.powerLeft * 8) % 2 === 0)) {
+    const cx = (p.px + 0.5) * TILE, cy = (p.py + 0.5) * TILE, r = TILE * 1.25, hue = (t * 360) % 360;
+    const g = ctx.createRadialGradient(cx, cy, 3, cx, cy, r);
+    g.addColorStop(0, `hsla(${hue}, 100%, 75%, 1)`);
+    g.addColorStop(0.55, `hsla(${(hue + 60) % 360}, 100%, 65%, 0.75)`);
+    g.addColorStop(1, `hsla(${(hue + 120) % 360}, 100%, 60%, 0)`);
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = `hsl(${(hue + 180) % 360}, 100%, 65%)`;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath(); ctx.arc(cx, cy, TILE * 0.8, 0, Math.PI * 2); ctx.stroke();
+  }
   const visible = L.invuln <= 0 || Math.floor(L.invuln * 10) % 2 === 0;
   if (visible) {
     const frame = p.moving || p.anim > 0 ? Math.floor(p.anim * 2) % 4 : 0;
@@ -709,7 +770,7 @@ function startStage() {
   updateHud();
   $("card-title").textContent = `STAGE ${stageIdx + 1}`;
   $("card-time").textContent = `제한 시간 ${level.cfg.time}초`;
-  const NEW_THING = { 1: "⚠️ 가시 발판이 올라올 때 밟으면 하트 −1", 2: "⚠️ 함정문이 열릴 때 빠지면 바로 끝!", 3: "⚠️ 화난 콜록이가 쫓아와! 멈추지 마" };
+  const NEW_THING = { 1: "⚠️ 가시 발판이 올라올 때 밟으면 하트 −1\n✨ 황금 털실 공을 먹으면 5초 무적", 2: "⚠️ 함정문이 열릴 때 빠지면 바로 끝!", 3: "⚠️ 화난 콜록이가 쫓아와! 멈추지 마" };
   $("card-new").textContent = NEW_THING[stageIdx] || "";
   state = "card";
   show("card");
@@ -754,6 +815,7 @@ function finish(won) {
     [`스테이지 클리어 ${run.clears}회`, run.clears * SCORE.clear],
     ["남은 시간 보너스", run.timeBonus],
   ];
+  if (run.bonks) rows.push([`콜록이 기절 ${run.bonks}번`, run.bonks * POWER.points]);
   if (won) rows.push([`남은 하트 ${run.hearts}개`, run.hearts * SCORE.perHeart], ["완주 보너스", SCORE.allClear]);
   $("result-table").innerHTML = rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("");
   $("result-total").textContent = run.score;
@@ -894,7 +956,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
-loadImages(["mochi", "kollok", "angry", "traps", "tiles", "door", "key", "key_grey", "cookie", "heart", "heart_empty", "clock"])
+loadImages(["mochi", "kollok", "angry", "traps", "yarn", "tiles", "door", "key", "key_grey", "cookie", "heart", "heart_empty", "clock"])
   .then(() => { show("title"); music.play("title"); requestAnimationFrame(loop); })
   .catch((err) => { document.body.innerHTML = `<p style="padding:24px">${err.message}</p>`; });
 

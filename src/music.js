@@ -175,7 +175,7 @@ function startWanted() {
 export function play(name, { bpmMul = 1, delay = 0 } = {}) {
   clearTimeout(startTimer);
   wanted = { name, bpmMul };
-  boost = 1;
+  lowTime = false; powered = false; boost = 1;
   setMuffled(false);
   current = null;
   startTimer = 0;
@@ -203,8 +203,11 @@ export function resume() {
   paused = false;
 }
 
-/** Last-10-seconds tempo boost. */
-export function setBoost(on) { boost = on ? 1.15 : 1; }
+/** Last-10-seconds tempo boost, and a bigger one while invincible. */
+let lowTime = false, powered = false;
+const applyBoost = () => { boost = powered ? 1.3 : lowTime ? 1.15 : 1; };
+export function setBoost(on) { lowTime = on; applyBoost(); }
+export function setPower(on) { if (on !== powered) { powered = on; applyBoost(); } }
 
 /** Inside a shade zone the music sounds muffled, as if behind a wall. */
 let muffled = false;
