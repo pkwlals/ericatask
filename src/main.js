@@ -7,11 +7,11 @@ import * as music from "./music.js";
  * Config (game-design.md v1.0)
  * ------------------------------------------------------------------ */
 const STAGES = [
-  { size: 9, time: 25, cookies: 5, enemies: 1, dark: null, keyInDark: false },
+  { size: 9, time: 25, cookies: 5, enemies: 2, dark: null, keyInDark: false },
   // stage 2: one big shade zone, far from the start
-  { size: 13, time: 40, cookies: 8, enemies: 3, dark: { mode: "single", size: 7 }, keyInDark: true },
+  { size: 13, time: 40, cookies: 8, enemies: 5, dark: { mode: "single", size: 7 }, keyInDark: true },
   // stage 3: four small shade zones, one in each quarter of the maze
-  { size: 17, time: 60, cookies: 12, enemies: 5, dark: { mode: "quadrants", size: 4 }, keyInDark: true },
+  { size: 17, time: 60, cookies: 12, enemies: 8, dark: { mode: "quadrants", size: 4 }, keyInDark: true },
 ];
 const STAGE_TEMPO = [1, 1.09, 1.18]; // play music speeds up a little each stage
 const LIGHT_RADIUS = 2.5; // tiles visible around Mochi inside a dark zone
@@ -138,7 +138,7 @@ function newRun() {
   run = { hearts: 3, cookies: 0, clears: 0, timeBonus: 0, score: 0 };
 }
 
-function buildLevel(idx) {
+function buildLevel(idx, attempt = 0) {
   const cfg = STAGES[idx];
   const n = cfg.size;
   const g = makeMaze(n);
@@ -177,7 +177,7 @@ function buildLevel(idx) {
   for (const { x0, y0, sz } of zones) for (let y = y0; y < y0 + sz; y++) for (let x = x0; x < x0 + sz; x++) dark[y][x] = true;
   // the key must sit in the shade: if this maze left no room for the zones, make a new maze
   const wantZones = cfg.dark?.mode === "single" ? 1 : cfg.dark?.mode === "quadrants" ? 4 : 0;
-  if (zones.length < wantZones) return buildLevel(idx);
+  if (zones.length < wantZones) return buildLevel(idx, attempt);
 
   // key = cell that is far from both start and exit (forces a detour);
   // on stages with keyInDark the key is always inside a dark zone
@@ -193,20 +193,45 @@ function buildLevel(idx) {
   const free = shuffle(cells.filter(([x, y]) => !used.has(`${x},${y}`) && fromStart[y][x] > 1));
   const cookies = free.slice(0, cfg.cookies).map(([x, y]) => ({ x, y, got: false }));
 
-  // enemies: ping-pong along a short path away from the start
+  // enemies: ping-pong along short paths, placed so that there is ALWAYS a route
+  // start -> key -> exit that never touches a cell any enemy walks on.
   const enemies = [];
-  const spawnable = shuffle(cells.filter(([x, y]) => fromStart[y][x] >= 6 && !(x === exit[0] && y === exit[1])));
+  const patrol = new Set(); // cells some enemy walks on
+  const k = (x, y) => `${x},${y}`;
+  const reaches = (from, to) => {
+    const seen = new Set([k(...from)]);
+    const q = [from];
+    for (let i = 0; i < q.length; i++) {
+      const [x, y] = q[i];
+      if (x === to[0] && y === to[1]) return true;
+      for (const [dx, dy] of Object.values(DIRS)) {
+        const nx = x + dx, ny = y + dy, key2 = k(nx, ny);
+        if (g[ny]?.[nx] === FLOOR && !seen.has(key2) && !patrol.has(key2)) { seen.add(key2); q.push([nx, ny]); }
+      }
+    }
+    return false;
+  };
+  const safeRouteExists = () => reaches(start, key) && reaches(key, exit);
+  const forbidden = new Set([k(...start), k(...key), k(...exit)]);
+  const spawnable = shuffle(cells.filter(([x, y]) => fromStart[y][x] >= 5 && !forbidden.has(k(x, y))));
   for (const c of spawnable) {
     if (enemies.length >= cfg.enemies) break;
-    if (enemies.some((e) => Math.abs(e.path[0][0] - c[0]) + Math.abs(e.path[0][1] - c[1]) < 4)) continue;
+    if (patrol.has(k(...c))) continue;
     const { dist, prev } = bfs(g, ...c);
-    const targets = cells.filter(([x, y]) => dist[y][x] >= 4 && dist[y][x] <= 7);
-    if (!targets.length) continue;
-    let cur = targets[Math.floor(Math.random() * targets.length)];
-    const path = [];
-    while (cur) { path.unshift(cur); cur = prev[cur[1]][cur[0]]; }
-    enemies.push({ path, i: 0, dir: 1, t: 0, px: path[0][0], py: path[0][1] });
+    const targets = shuffle(cells.filter(([x, y]) => dist[y][x] >= 3 && dist[y][x] <= 7));
+    for (const t of targets.slice(0, 6)) {
+      const path = [];
+      for (let cur = t; cur; cur = prev[cur[1]][cur[0]]) path.unshift(cur);
+      // keep enemies away from the start, off the start/key/exit cells, and off each other's paths
+      if (path.some(([x, y]) => fromStart[y][x] < 3 || forbidden.has(k(x, y)) || patrol.has(k(x, y)))) continue;
+      path.forEach(([x, y]) => patrol.add(k(x, y)));
+      if (!safeRouteExists()) { path.forEach(([x, y]) => patrol.delete(k(x, y))); continue; }
+      enemies.push({ path, i: 0, dir: 1, t: 0, px: path[0][0], py: path[0][1] });
+      break;
+    }
   }
+  // not enough room for every enemy in this maze: try a new maze (give up after 60 tries)
+  if (enemies.length < cfg.enemies && attempt < 60) return buildLevel(idx, attempt + 1);
 
   // tile variants, fixed per level so they do not flicker
   const variant = g.map((row) => row.map((v) => (v === WALL ? (Math.random() < 0.1 ? 4 : 2 + (Math.random() < 0.5 ? 1 : 0)) : (Math.random() < 0.5 ? 0 : 1))));
