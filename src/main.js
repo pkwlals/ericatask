@@ -16,7 +16,7 @@ const STAGES = [
 const STAGE_TEMPO = [1, 1.09, 1.18]; // play music speeds up a little each stage
 const LIGHT_RADIUS = 2.5; // tiles visible around Mochi inside a dark zone
 const DARK_FADE = 0.3; // seconds to fade in / out
-const SCORE = { cookie: 100, clear: 500, perSecond: 10, perHeart: 300 };
+const SCORE = { cookie: 100, clear: 500, perSecond: 10, perHeart: 300, allClear: 1000 };
 const TILE = 16;
 const PLAYER_SPEED = 6.5; // tiles per second
 const ENEMY_SPEED = 2.6;
@@ -594,7 +594,7 @@ function stageClear() {
     state = "card";
     setTimeout(startStage, 900);
   } else {
-    run.score += run.hearts * SCORE.perHeart;
+    run.score += run.hearts * SCORE.perHeart + SCORE.allClear;
     music.stop();
     sfx.ending();
     finish(true);
@@ -617,7 +617,7 @@ function finish(won) {
     [`스테이지 클리어 ${run.clears}회`, run.clears * SCORE.clear],
     ["남은 시간 보너스", run.timeBonus],
   ];
-  if (won) rows.push([`남은 하트 ${run.hearts}개`, run.hearts * SCORE.perHeart]);
+  if (won) rows.push([`남은 하트 ${run.hearts}개`, run.hearts * SCORE.perHeart], ["완주 보너스", SCORE.allClear]);
   $("result-table").innerHTML = rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("");
   $("result-total").textContent = run.score;
   $("submit-msg").textContent = "";
