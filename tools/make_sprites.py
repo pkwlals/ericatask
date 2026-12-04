@@ -32,6 +32,8 @@ PAL = {
     "B": "#8a5a3a",  # wood dark
     "l": "#fff1b8",  # warm light
     "c": "#ffffff",  # clock face
+    "a": "#ff6b6b",  # angry dust (red)
+    "A": "#c43a4a",  # angry dust dark
 }
 
 
@@ -171,6 +173,31 @@ dust = Image.new("RGBA", (32, 16), (0, 0, 0, 0))
 dust.paste(grid(DUST_A), (0, 0))
 dust.paste(grid(DUST_B), (16, 0))
 dust.save(OUT / "kollok.png")
+
+# ---------- 화난 콜록이 (chaser, red + angry face) ----------
+ANGRY_A = [
+    "................",
+    "......o..o......",
+    "....o.oooo.o....",
+    "...ooaaaaaaaoo..",
+    "..oaaaaaaaaaaao.",
+    ".oaooaaaaaaooaao",
+    ".oaaeoaaaaoeaaao",
+    ".oaaeaaaaaaeaaao",
+    "ooaaaaaaaaaaaaao",
+    ".oaaaaoooaaaaao.",
+    "oaaaaoaaaoaaaao.",
+    ".oaAAaaaaaaaAAao",
+    "..oaAAAAAAAAao..",
+    "...ooAAAAAAoo...",
+    ".....oooooo.....",
+    "................",
+]
+ANGRY_B = ["................"] + ANGRY_A[:15]  # bounce: squashed one pixel down
+angry = Image.new("RGBA", (32, 16), (0, 0, 0, 0))
+angry.paste(grid(ANGRY_A), (0, 0))
+angry.paste(grid(ANGRY_B), (16, 0))
+angry.save(OUT / "angry.png")
 
 # ---------- items ----------
 KEY = [
@@ -352,6 +379,77 @@ door.paste(grid([(r + "." * 16)[:16] for r in DOOR_CLOSED]), (0, 0))
 door.paste(grid([(r + "." * 16)[:16] for r in DOOR_OPEN]), (16, 0))
 door.save(OUT / "door.png")
 
+# ---------- traps: spike plate (down / warning / up), trap door (closed / cracking / open) ----------
+def trap_frames():
+    cream, ink = hexrgb("#f6ecd8"), hexrgb("#4a3550")
+    metal, metal_d, steel = hexrgb("#b9b3c2"), hexrgb("#7f7790"), hexrgb("#eeeaf4")
+    wood, wood_d, hole = hexrgb("#c98b5a"), hexrgb("#8a5a3a"), hexrgb("#160f22")
+    frames = []
+
+    def plate():
+        im = Image.new("RGBA", (16, 16), cream + (255,))
+        d = ImageDraw.Draw(im)
+        d.rectangle([1, 1, 14, 14], fill=metal + (255,), outline=ink + (255,))
+        return im, d
+
+    holes = [(4, 4), (8, 4), (12, 4), (4, 8), (8, 8), (12, 8), (4, 12), (8, 12), (12, 12)]
+    # 0: spikes down
+    im, d = plate()
+    for x, y in holes:
+        d.point((x, y), fill=metal_d + (255,))
+    frames.append(im)
+    # 1: warning — tips peeking out
+    im, d = plate()
+    for x, y in holes:
+        d.point((x, y), fill=steel + (255,))
+        d.point((x, y + 1), fill=metal_d + (255,))
+    frames.append(im)
+    # 2: spikes up
+    im, d = plate()
+    SPIKE = ["..o..", ".oho.", ".oso.", "ossso", "ooooo"]  # h = shine, s = steel
+    col = {"o": ink, "s": steel, "h": (255, 255, 255)}
+    px = im.load()
+    for by in (2, 8):
+        for bx in (2, 6, 10):
+            if by == 8:
+                bx += 0
+            for yy, row in enumerate(SPIKE):
+                for xx, ch in enumerate(row):
+                    if ch != ".":
+                        px[bx + xx, by + yy + 1] = col[ch] + (255,)
+    frames.append(im)
+
+    def hatch(cracks):
+        im = Image.new("RGBA", (16, 16), cream + (255,))
+        d = ImageDraw.Draw(im)
+        d.rectangle([1, 1, 14, 14], fill=wood + (255,), outline=ink + (255,))
+        for x in (5, 10):
+            d.line([(x, 2), (x, 13)], fill=wood_d + (255,))
+        for x, y in [(2, 2), (13, 2), (2, 13), (13, 13)]:
+            d.point((x, y), fill=metal + (255,))
+        if cracks:
+            d.line([(3, 6), (6, 8), (8, 7), (12, 10)], fill=ink + (255,))
+            d.line([(7, 3), (8, 6)], fill=ink + (255,))
+        return im
+    # 3: closed, 4: cracking (warning)
+    frames.append(hatch(False))
+    frames.append(hatch(True))
+    # 5: open hole
+    im = Image.new("RGBA", (16, 16), cream + (255,))
+    d = ImageDraw.Draw(im)
+    d.rectangle([1, 1, 14, 14], fill=hole + (255,), outline=ink + (255,))
+    d.line([(2, 2), (13, 2)], fill=wood_d + (255,))  # hatch edge
+    d.rectangle([3, 4, 12, 12], fill=(5, 3, 10, 255))
+    frames.append(im)
+    out = Image.new("RGBA", (96, 16), (0, 0, 0, 0))
+    for i, f in enumerate(frames):
+        out.paste(f, (i * 16, 0))
+    return out
+
+
+traps = trap_frames()
+traps.save(OUT / "traps.png")  # 0-2 spike down/warn/up, 3-5 trap door closed/warn/open
+
 # ---------- preview sheet (x6) ----------
 S = 6
 W, H = 16 * 8 * S, 16 * 7 * S
@@ -378,6 +476,9 @@ for i in range(5):
     put(tiles.crop((16 * (i % 2), 0, 16 + 16 * (i % 2), 16)), i, 6)
 put(right[1], 1, 6); put(grid(DUST_A), 3, 6)
 put(door.crop((0, 0, 16, 16)), 5, 5); put(door.crop((16, 0, 32, 16)), 6, 5)
+put(grid(ANGRY_A), 7, 0); put(grid(ANGRY_B), 7, 1)
+for i in range(6):
+    put(traps.crop((i * 16, 0, i * 16 + 16, 16)), 7 if i < 3 else 6, 2 + i if i < 3 else -1 + i)
 put(Image.open(OUT / "cookie.png"), 2, 6); put(Image.open(OUT / "key.png"), 4, 6)
 prev.save(OUT / "preview.png")
 print("ok", sorted(p.name for p in OUT.iterdir()))

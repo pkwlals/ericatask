@@ -60,7 +60,8 @@ html, body {
 }
 .hud-item { display: flex; align-items: center; gap: 4px; }
 .hud-item img { width: 28px; height: 28px; image-rendering: pixelated; }
-#hud-hearts img { width: 26px; height: 26px; }
+#hud-hearts img { width: 22px; height: 22px; }
+#hud-hearts { gap: 1px; }
 #hud-time.danger { color: #e0344f; animation: blink 0.5s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0.35; } }
 .icon-btn {
@@ -213,3 +214,4 @@ h2 { font-size: 28px; margin: 0; }
   border-top: 3px solid var(--ink); transform: rotate(-35deg);
 }
 .title-music { position: absolute; top: 16px; right: 68px; width: 44px; height: 44px; font-size: 20px; }
+.card-new { font-size: 16px; min-height: 1em; margin: 0; color: var(--gold); }

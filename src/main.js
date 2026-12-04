@@ -7,13 +7,23 @@ import * as music from "./music.js";
  * Config (game-design.md v1.0)
  * ------------------------------------------------------------------ */
 const STAGES = [
-  { size: 9, time: 25, cookies: 5, enemies: 2, dark: null, keyInDark: false },
+  { size: 9, time: 25, enemies: 2, chasers: 0, spikes: 0, holes: 0, dark: null, keyInDark: false },
   // stage 2: one big shade zone, far from the start
-  { size: 13, time: 40, cookies: 8, enemies: 5, dark: { mode: "single", size: 7 }, keyInDark: true },
+  { size: 13, time: 40, enemies: 5, chasers: 0, spikes: 3, holes: 0, dark: { mode: "single", size: 7 }, keyInDark: true },
   // stage 3: four small shade zones, one in each quarter of the maze
-  { size: 17, time: 60, cookies: 12, enemies: 8, dark: { mode: "quadrants", size: 4 }, keyInDark: true },
+  { size: 17, time: 60, enemies: 8, chasers: 0, spikes: 5, holes: 2, dark: { mode: "quadrants", size: 4 }, keyInDark: true },
+  { size: 19, time: 70, enemies: 9, chasers: 1, spikes: 6, holes: 3, dark: { mode: "single", size: 8 }, keyInDark: true },
+  { size: 21, time: 80, enemies: 10, chasers: 2, spikes: 8, holes: 4, dark: { mode: "quadrants", size: 5 }, keyInDark: true },
 ];
-const STAGE_TEMPO = [1, 1.09, 1.18]; // play music speeds up a little each stage
+const MAX_HEARTS = 5; // one set of hearts for the whole run — clearing a stage does not refill them
+const COOKIES_PER_STAGE = 10; // same food, same count, same points on every stage
+const STAGE_TEMPO = [1, 1.05, 1.1, 1.15, 1.2]; // play music speeds up a little each stage
+// spike plate: down -> warning -> up (hurts); trap door: closed -> warning -> open (instant death)
+const SPIKE_CYCLE = { down: 1.8, warn: 0.4, up: 0.8 };
+const HOLE_CYCLE = { closed: 2.5, warn: 0.6, open: 1.2 };
+const CHASER_SPEED = 3.6;  // tiles per second (Mochi: 6.5)
+const CHASER_DELAY = 3;    // seconds after the stage starts before chasers appear
+const CHASER_STUN = 2;     // seconds a chaser stops after hitting Mochi
 const LIGHT_RADIUS = 2.5; // tiles visible around Mochi inside a dark zone
 const DARK_FADE = 0.3; // seconds to fade in / out
 const SCORE = { cookie: 100, clear: 500, perSecond: 10, perHeart: 300, allClear: 1000 };
@@ -135,7 +145,7 @@ let level = null;
 let run = null; // totals over a whole run
 
 function newRun() {
-  run = { hearts: 3, cookies: 0, clears: 0, timeBonus: 0, score: 0 };
+  run = { hearts: MAX_HEARTS, cookies: 0, clears: 0, timeBonus: 0, score: 0 };
 }
 
 function buildLevel(idx, attempt = 0) {
@@ -191,7 +201,7 @@ function buildLevel(idx, attempt = 0) {
 
   const used = new Set([start, exit, key].map(([x, y]) => `${x},${y}`));
   const free = shuffle(cells.filter(([x, y]) => !used.has(`${x},${y}`) && fromStart[y][x] > 1));
-  const cookies = free.slice(0, cfg.cookies).map(([x, y]) => ({ x, y, got: false }));
+  const cookies = free.slice(0, COOKIES_PER_STAGE).map(([x, y]) => ({ x, y, got: false }));
 
   // enemies: ping-pong along short paths, placed so that there is ALWAYS a route
   // start -> key -> exit that never touches a cell any enemy walks on.
@@ -233,11 +243,33 @@ function buildLevel(idx, attempt = 0) {
   // not enough room for every enemy in this maze: try a new maze (give up after 60 tries)
   if (enemies.length < cfg.enemies && attempt < 60) return buildLevel(idx, attempt + 1);
 
+  // traps: never on start/key/exit/cookies, never right next to the start, one per cell.
+  // They are timed (safe part of every cycle), so they never make a stage impossible.
+  const cookieCells = new Set(cookies.map((c) => k(c.x, c.y)));
+  const trapCells = shuffle(cells.filter(([x, y]) => fromStart[y][x] >= 3 && !forbidden.has(k(x, y)) && !cookieCells.has(k(x, y))));
+  const traps = [];
+  const want = [...Array(cfg.spikes).fill("spike"), ...Array(cfg.holes).fill("hole")];
+  for (const type of want) {
+    const c = trapCells.find(([x, y]) => !traps.some((t) => Math.abs(t.x - x) + Math.abs(t.y - y) < 2));
+    if (!c) break;
+    trapCells.splice(trapCells.indexOf(c), 1);
+    const cycle = type === "spike" ? SPIKE_CYCLE.down + SPIKE_CYCLE.warn + SPIKE_CYCLE.up : HOLE_CYCLE.closed + HOLE_CYCLE.warn + HOLE_CYCLE.open;
+    traps.push({ type, x: c[0], y: c[1], offset: Math.random() * cycle, last: null });
+  }
+
+  // chasers appear far from the start
+  const far = cells.filter(([x, y]) => !(x === exit[0] && y === exit[1])).sort((a, b) => fromStart[b[1]][b[0]] - fromStart[a[1]][a[0]]);
+  const chasers = [];
+  for (let i = 0; i < cfg.chasers; i++) {
+    const c = far[Math.floor(Math.random() * Math.min(6, far.length))];
+    chasers.push({ x: c[0], y: c[1], px: c[0], py: c[1], from: null, to: null, t: 0, moving: false, stun: 0, active: false });
+  }
+
   // tile variants, fixed per level so they do not flicker
   const variant = g.map((row) => row.map((v) => (v === WALL ? (Math.random() < 0.1 ? 4 : 2 + (Math.random() < 0.5 ? 1 : 0)) : (Math.random() < 0.5 ? 0 : 1))));
 
   return {
-    cfg, n, g, exit, key, cookies, enemies, variant, dark, zones,
+    cfg, n, g, exit, key, cookies, enemies, variant, dark, zones, traps, chasers,
     darkness: 0,
     hasKey: false,
     timeLeft: cfg.time,
@@ -373,6 +405,32 @@ function addScore(v, x, y) {
   updateHud();
 }
 
+/** Current phase of a trap: spike "down" | "warn" | "up", hole "closed" | "warn" | "open". */
+function trapState(trap, time) {
+  if (trap.type === "spike") {
+    const c = SPIKE_CYCLE, p = (time + trap.offset) % (c.down + c.warn + c.up);
+    return p < c.down ? "down" : p < c.down + c.warn ? "warn" : "up";
+  }
+  const c = HOLE_CYCLE, p = (time + trap.offset) % (c.closed + c.warn + c.open);
+  return p < c.closed ? "closed" : p < c.closed + c.warn ? "warn" : "open";
+}
+
+/** Next step from (x,y) toward (tx,ty) along the maze (BFS). */
+function stepToward(x, y, tx, ty) {
+  if (x === tx && y === ty) return null;
+  const n = level.n, prev = new Map(), q = [[tx, ty]];
+  prev.set(`${tx},${ty}`, null);
+  for (let i = 0; i < q.length; i++) {
+    const [cx, cy] = q[i];
+    if (cx === x && cy === y) break;
+    for (const [dx, dy] of Object.values(DIRS)) {
+      const nx = cx + dx, ny = cy + dy, kk = `${nx},${ny}`;
+      if (nx >= 0 && ny >= 0 && nx < n && ny < n && level.g[ny][nx] === FLOOR && !prev.has(kk)) { prev.set(kk, [cx, cy]); q.push([nx, ny]); }
+    }
+  }
+  return prev.get(`${x},${y}`) || null; // searched from the target, so the stored parent is the next step
+}
+
 function update(dt) {
   const L = level;
   L.elapsed += dt;
@@ -412,7 +470,44 @@ function update(dt) {
     const a = e.path[e.i], b = e.path[Math.max(0, Math.min(e.path.length - 1, e.i + e.dir))];
     e.px = a[0] + (b[0] - a[0]) * e.t;
     e.py = a[1] + (b[1] - a[1]) * e.t;
-    if (L.invuln <= 0 && Math.hypot(e.px - p.px, e.py - p.py) < 0.7) hit();
+    if (L.invuln <= 0 && Math.hypot(e.px - p.px, e.py - p.py) < 0.7) hit("enemy");
+    if (state !== "play") return;
+  }
+
+  // chasers (화난 콜록이): appear after a delay, then walk toward Mochi one tile at a time
+  for (const c of L.chasers) {
+    if (!c.active) { if (L.elapsed >= CHASER_DELAY) { c.active = true; sfx.growl(); } else continue; }
+    if (c.stun > 0) { c.stun -= dt; continue; }
+    let budget = dt * CHASER_SPEED;
+    while (budget > 0) {
+      if (!c.moving) {
+        const nxt = stepToward(c.x, c.y, p.x, p.y);
+        if (!nxt) break;
+        c.from = [c.x, c.y]; c.to = nxt; c.t = 0; c.moving = true;
+      }
+      const step = Math.min(budget, 1 - c.t);
+      c.t += step; budget -= step;
+      if (c.t >= 1) { [c.x, c.y] = c.to; c.moving = false; }
+    }
+    c.px = c.moving ? c.from[0] + (c.to[0] - c.from[0]) * c.t : c.x;
+    c.py = c.moving ? c.from[1] + (c.to[1] - c.from[1]) * c.t : c.y;
+    if (L.invuln <= 0 && Math.hypot(c.px - p.px, c.py - p.py) < 0.7) { c.stun = CHASER_STUN; hit("chaser"); }
+    if (state !== "play") return;
+  }
+
+  // traps
+  const pcx = Math.round(p.px), pcy = Math.round(p.py);
+  for (const tr of L.traps) {
+    const st = trapState(tr, L.elapsed);
+    if (st !== tr.last) {
+      const near = Math.abs(tr.x - pcx) + Math.abs(tr.y - pcy) <= 4;
+      if (near && st === "warn") sfx.trapWarn();
+      if (near && st === "up") sfx.spike();
+      tr.last = st;
+    }
+    if (tr.x !== pcx || tr.y !== pcy) continue;
+    if (st === "open") { sfx.fall(); return gameOver("구멍에 빠졌어!"); }
+    if (st === "up" && L.invuln <= 0) hit("spike");
     if (state !== "play") return;
   }
 
@@ -429,7 +524,8 @@ function update(dt) {
   updateHud();
 }
 
-function hit() {
+const HIT_MSG = { enemy: "콜록! 먼지 뭉치에 부딪혔어", chaser: "화난 콜록이한테 잡혔어!", spike: "앗, 가시!" };
+function hit(source = "enemy") {
   run.hearts--;
   level.invuln = INVULN;
   level.shake = 0.3;
@@ -437,7 +533,7 @@ function hit() {
   if (run.hearts > 0) sfx.hit();
   updateHud();
   if (run.hearts <= 0) gameOver("하트를 모두 잃었어…");
-  else toast("콜록! 먼지 뭉치에 부딪혔어");
+  else toast(HIT_MSG[source]);
 }
 
 /* ------------------------------------------------------------------ *
@@ -491,6 +587,14 @@ function render() {
       ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
     }
   }
+  // traps
+  const SPR = { down: 0, warn: 1, up: 2, closed: 3, open: 5 };
+  for (const tr of L.traps) {
+    const st = trapState(tr, L.elapsed);
+    const frame = tr.type === "hole" && st === "warn" ? 4 : SPR[st];
+    const jig = st === "warn" ? (Math.random() - 0.5) * 0.08 : 0;
+    sprite(IMG.traps, frame * 16, 0, tr.x + jig, tr.y);
+  }
   // door
   sprite(IMG.door, L.hasKey ? 16 : 0, 0, L.exit[0], L.exit[1]);
   // key (bobbing + sparkle)
@@ -500,6 +604,12 @@ function render() {
   // enemies
   const ef = Math.floor(t * 4) % 2;
   for (const e of L.enemies) sprite(IMG.kollok, ef * 16, 0, e.px, e.py);
+  for (const c of L.chasers) {
+    if (!c.active) continue;
+    ctx.globalAlpha = c.stun > 0 ? 0.45 : 1;
+    sprite(IMG.angry, (c.stun > 0 ? 0 : Math.floor(t * 6) % 2) * 16, 0, c.px, c.py);
+    ctx.globalAlpha = 1;
+  }
   // player
   const p = L.player;
   const visible = L.invuln <= 0 || Math.floor(L.invuln * 10) % 2 === 0;
@@ -564,7 +674,7 @@ function render() {
 let lastTickSec = null;
 function updateHud() {
   const hearts = $("hud-hearts");
-  const want = [0, 1, 2].map((i) => (i < run.hearts ? "heart" : "heart_empty")).join();
+  const want = Array.from({ length: MAX_HEARTS }, (_, i) => i).map((i) => (i < run.hearts ? "heart" : "heart_empty")).join();
   if (hearts.dataset.v !== want) {
     hearts.dataset.v = want;
     hearts.innerHTML = want.split(",").map((n) => `<img src="assets/${n}.png" alt="" />`).join("");
@@ -599,6 +709,8 @@ function startStage() {
   updateHud();
   $("card-title").textContent = `STAGE ${stageIdx + 1}`;
   $("card-time").textContent = `제한 시간 ${level.cfg.time}초`;
+  const NEW_THING = { 1: "⚠️ 가시 발판이 올라올 때 밟으면 하트 −1", 2: "⚠️ 함정문이 열릴 때 빠지면 바로 끝!", 3: "⚠️ 화난 콜록이가 쫓아와! 멈추지 마" };
+  $("card-new").textContent = NEW_THING[stageIdx] || "";
   state = "card";
   show("card");
   music.play("stage", { bpmMul: STAGE_TEMPO[stageIdx] });
@@ -782,9 +894,9 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
-loadImages(["mochi", "kollok", "tiles", "door", "key", "key_grey", "cookie", "heart", "heart_empty", "clock"])
+loadImages(["mochi", "kollok", "angry", "traps", "tiles", "door", "key", "key_grey", "cookie", "heart", "heart_empty", "clock"])
   .then(() => { show("title"); music.play("title"); requestAnimationFrame(loop); })
   .catch((err) => { document.body.innerHTML = `<p style="padding:24px">${err.message}</p>`; });
 
 // test hook (used by QA scripts only)
-window.__mochi = { get state() { return state; }, get level() { return level; }, get run() { return run; }, STAGES, build: buildLevel };
+window.__mochi = { get state() { return state; }, get level() { return level; }, get run() { return run; }, STAGES, build: buildLevel, trapState, goStage: (i) => { newRun(); stageIdx = i; startStage(); } };
