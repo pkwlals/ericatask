@@ -1,5 +1,6 @@
 // 모찌의 털실 숲 탈출 — Agent D (Game Developer)
 import { submitScore, topScores, isOnline } from "./ranking.js";
+import { sfx, unlock as unlockAudio, isMuted, setMuted } from "./sound.js";
 
 /* ------------------------------------------------------------------ *
  * Config (game-design.md v1.0)
@@ -245,6 +246,8 @@ const KEYMAP = {
 
 addEventListener("keydown", (e) => {
   if (document.activeElement?.id === "nickname") return;
+  unlockAudio();
+  if (e.code === "KeyM") { toggleMute(); return; }
   const dir = KEYMAP[e.code];
   if (dir) {
     e.preventDefault();
@@ -320,6 +323,7 @@ function onArrive(p) {
       c.got = true;
       run.cookies++;
       addScore(SCORE.cookie, p.x, p.y);
+      sfx.cookie();
     }
   }
   if (!level.hasKey && p.x === level.key[0] && p.y === level.key[1]) {
@@ -327,10 +331,11 @@ function onArrive(p) {
     $("key-icon").src = "assets/key.png";
     $("hud-key").classList.add("got");
     toast("🔑 문이 열렸어!");
+    sfx.key();
   }
   if (p.x === level.exit[0] && p.y === level.exit[1]) {
     if (level.hasKey) stageClear();
-    else if (level.bubble <= 0) level.bubble = 1.2;
+    else if (level.bubble <= 0) { level.bubble = 1.2; sfx.locked(); }
   }
 }
 
@@ -384,6 +389,8 @@ function update(dt) {
   }
 
   const inDark = L.dark[Math.round(p.py)][Math.round(p.px)];
+  if (inDark && !L.wasInDark) sfx.darkIn();
+  L.wasInDark = inDark;
   L.darkness = Math.max(0, Math.min(1, L.darkness + (inDark ? dt : -dt) / DARK_FADE));
 
   L.invuln = Math.max(0, L.invuln - dt);
@@ -398,6 +405,7 @@ function hit() {
   level.invuln = INVULN;
   level.shake = 0.3;
   if (navigator.vibrate) navigator.vibrate(80);
+  if (run.hearts > 0) sfx.hit();
   updateHud();
   if (run.hearts <= 0) gameOver("하트를 모두 잃었어…");
   else toast("콜록! 먼지 뭉치에 부딪혔어");
@@ -524,6 +532,7 @@ function render() {
 /* ------------------------------------------------------------------ *
  * HUD
  * ------------------------------------------------------------------ */
+let lastTickSec = null;
 function updateHud() {
   const hearts = $("hud-hearts");
   const want = [0, 1, 2].map((i) => (i < run.hearts ? "heart" : "heart_empty")).join();
@@ -532,6 +541,8 @@ function updateHud() {
     hearts.innerHTML = want.split(",").map((n) => `<img src="assets/${n}.png" alt="" />`).join("");
   }
   const secs = Math.ceil(level?.timeLeft ?? 0);
+  if (state === "play" && secs <= 10 && secs > 0 && secs !== lastTickSec) sfx.tick();
+  lastTickSec = secs;
   $("time-val").textContent = secs;
   $("hud-time").classList.toggle("danger", secs <= 10);
   $("score-val").textContent = run.score;
@@ -571,17 +582,20 @@ function stageClear() {
   updateHud();
   if (stageIdx < STAGES.length - 1) {
     toast(`STAGE ${stageIdx + 1} 클리어! +${SCORE.clear + bonus}`);
+    sfx.clear();
     stageIdx++;
     state = "card";
     setTimeout(startStage, 900);
   } else {
     run.score += run.hearts * SCORE.perHeart;
+    sfx.ending();
     finish(true);
   }
 }
 
 function gameOver(reason) {
   toast(reason, 1800);
+  sfx.gameOver();
   finish(false);
 }
 
@@ -640,6 +654,27 @@ async function showRanking() {
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
+
+document.querySelectorAll("button").forEach((b) => b.addEventListener("pointerdown", () => {
+  unlockAudio();
+  if (!b.classList.contains("dp") && !b.classList.contains("sound-btn")) sfx.click();
+}));
+canvas.addEventListener("pointerdown", unlockAudio);
+
+function toggleMute() {
+  unlockAudio();
+  setMuted(!isMuted());
+  syncMuteButtons();
+  if (!isMuted()) sfx.click();
+}
+function syncMuteButtons() {
+  document.querySelectorAll(".sound-btn").forEach((b) => {
+    b.textContent = isMuted() ? "🔇" : "🔊";
+    b.setAttribute("aria-label", isMuted() ? "소리 켜기" : "소리 끄기");
+  });
+}
+document.querySelectorAll(".sound-btn").forEach((b) => (b.onclick = toggleMute));
+syncMuteButtons();
 
 $("btn-start").onclick = startRun;
 $("btn-rank-title").onclick = () => { lastSubmittedId = null; showRanking(); };
