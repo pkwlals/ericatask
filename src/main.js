@@ -1,0 +1,703 @@
+// 모찌의 털실 숲 탈출 — Agent D (Game Developer)
+import { submitScore, topScores, isOnline } from "./ranking.js";
+
+/* ------------------------------------------------------------------ *
+ * Config (game-design.md v1.0)
+ * ------------------------------------------------------------------ */
+const STAGES = [
+  { size: 9, time: 25, cookies: 5, enemies: 1, dark: null, keyInDark: false },
+  // stage 2: one big shade zone, far from the start
+  { size: 13, time: 40, cookies: 8, enemies: 3, dark: { mode: "single", size: 7 }, keyInDark: true },
+  // stage 3: four small shade zones, one in each quarter of the maze
+  { size: 17, time: 60, cookies: 12, enemies: 5, dark: { mode: "quadrants", size: 4 }, keyInDark: true },
+];
+const LIGHT_RADIUS = 2.5; // tiles visible around Mochi inside a dark zone
+const DARK_FADE = 0.3; // seconds to fade in / out
+const SCORE = { cookie: 100, clear: 500, perSecond: 10, perHeart: 300 };
+const TILE = 16;
+const PLAYER_SPEED = 6.5; // tiles per second
+const ENEMY_SPEED = 2.6;
+const INVULN = 1.5;
+const WALL = 1, FLOOR = 0;
+const DIRS = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] };
+const SHEET_ROW = { down: 0, left: 1, right: 2, up: 3 };
+
+/* ------------------------------------------------------------------ *
+ * DOM
+ * ------------------------------------------------------------------ */
+const $ = (id) => document.getElementById(id);
+const canvas = $("game");
+const ctx = canvas.getContext("2d");
+const screens = ["title", "card", "pause", "result", "rank"].reduce((o, k) => ((o[k] = $(`screen-${k}`)), o), {});
+const hud = $("hud"), dpad = $("dpad");
+const isTouch = matchMedia("(pointer: coarse)").matches || "ontouchstart" in window;
+
+function show(name) {
+  for (const [k, el] of Object.entries(screens)) el.classList.toggle("hidden", k !== name);
+}
+function hideScreens() { for (const el of Object.values(screens)) el.classList.add("hidden"); }
+
+let toastTimer = 0;
+function toast(msg, ms = 1400) {
+  const t = $("toast");
+  t.textContent = msg;
+  t.classList.remove("hidden");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.add("hidden"), ms);
+}
+
+/* ------------------------------------------------------------------ *
+ * Assets
+ * ------------------------------------------------------------------ */
+const IMG = {};
+function loadImages(names) {
+  return Promise.all(names.map((n) => new Promise((res, rej) => {
+    const im = new Image();
+    im.onload = () => { IMG[n] = im; res(); };
+    im.onerror = () => rej(new Error(`이미지를 못 불러왔어요: ${n}`));
+    im.src = `assets/${n}.png`;
+  })));
+}
+
+/* ------------------------------------------------------------------ *
+ * Maze generation
+ * ------------------------------------------------------------------ */
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function makeMaze(n) {
+  const g = Array.from({ length: n }, () => Array(n).fill(WALL));
+  const stack = [[1, 1]];
+  g[1][1] = FLOOR;
+  while (stack.length) {
+    const [x, y] = stack[stack.length - 1];
+    const opts = shuffle([[2, 0], [-2, 0], [0, 2], [0, -2]])
+      .map(([dx, dy]) => [x + dx, y + dy, x + dx / 2, y + dy / 2])
+      .filter(([nx, ny]) => nx > 0 && ny > 0 && nx < n - 1 && ny < n - 1 && g[ny][nx] === WALL);
+    if (!opts.length) { stack.pop(); continue; }
+    const [nx, ny, wx, wy] = opts[0];
+    g[wy][wx] = FLOOR;
+    g[ny][nx] = FLOOR;
+    stack.push([nx, ny]);
+  }
+  // open a few extra walls so there are loops (less dead-end frustration, room to dodge)
+  const candidates = [];
+  for (let y = 1; y < n - 1; y++) for (let x = 1; x < n - 1; x++) {
+    if (g[y][x] !== WALL) continue;
+    const h = g[y][x - 1] === FLOOR && g[y][x + 1] === FLOOR && g[y - 1][x] === WALL && g[y + 1][x] === WALL;
+    const v = g[y - 1][x] === FLOOR && g[y + 1][x] === FLOOR && g[y][x - 1] === WALL && g[y][x + 1] === WALL;
+    if (h || v) candidates.push([x, y]);
+  }
+  shuffle(candidates).slice(0, Math.floor(n / 3)).forEach(([x, y]) => (g[y][x] = FLOOR));
+  return g;
+}
+
+function bfs(g, sx, sy) {
+  const n = g.length;
+  const dist = Array.from({ length: n }, () => Array(n).fill(-1));
+  const prev = Array.from({ length: n }, () => Array(n).fill(null));
+  const q = [[sx, sy]];
+  dist[sy][sx] = 0;
+  for (let i = 0; i < q.length; i++) {
+    const [x, y] = q[i];
+    for (const [dx, dy] of Object.values(DIRS)) {
+      const nx = x + dx, ny = y + dy;
+      if (g[ny]?.[nx] === FLOOR && dist[ny][nx] < 0) {
+        dist[ny][nx] = dist[y][x] + 1;
+        prev[ny][nx] = [x, y];
+        q.push([nx, ny]);
+      }
+    }
+  }
+  return { dist, prev };
+}
+
+function floorCells(g) {
+  const cells = [];
+  g.forEach((row, y) => row.forEach((v, x) => v === FLOOR && cells.push([x, y])));
+  return cells;
+}
+
+/* ------------------------------------------------------------------ *
+ * Game state
+ * ------------------------------------------------------------------ */
+let state = "title"; // title | card | play | pause | over
+let stageIdx = 0;
+let level = null;
+let run = null; // totals over a whole run
+
+function newRun() {
+  run = { hearts: 3, cookies: 0, clears: 0, timeBonus: 0, score: 0 };
+}
+
+function buildLevel(idx) {
+  const cfg = STAGES[idx];
+  const n = cfg.size;
+  const g = makeMaze(n);
+  const start = [1, 1];
+  const fromStart = bfs(g, ...start).dist;
+  const cells = floorCells(g);
+
+  // exit = farthest cell from start
+  let exit = start;
+  for (const c of cells) if (fromStart[c[1]][c[0]] > fromStart[exit[1]][exit[0]]) exit = c;
+  const fromExit = bfs(g, ...exit).dist;
+
+  // dark zones ("그늘 숲"): square areas that never cover the start or the exit (1-tile margin)
+  const dark = Array.from({ length: n }, () => Array(n).fill(false));
+  const zones = [];
+  const clearOf = (x0, y0, sz) => [start, exit].every(([x, y]) => !(x >= x0 - 1 && x <= x0 + sz && y >= y0 - 1 && y <= y0 + sz));
+  if (cfg.dark?.mode === "single") {
+    // every valid spot, sorted by distance of the zone centre from the start; pick one of the farthest
+    const sz = cfg.dark.size, spots = [];
+    for (let y0 = 1; y0 + sz <= n - 1; y0++) for (let x0 = 1; x0 + sz <= n - 1; x0++) {
+      if (clearOf(x0, y0, sz)) spots.push({ x0, y0, sz, d: Math.hypot(x0 + sz / 2 - start[0], y0 + sz / 2 - start[1]) });
+    }
+    spots.sort((a, b) => b.d - a.d);
+    if (spots.length) zones.push(spots[Math.floor(Math.random() * Math.min(3, spots.length))]);
+  } else if (cfg.dark?.mode === "quadrants") {
+    const sz = cfg.dark.size, mid = Math.floor(n / 2);
+    const ranges = [[1, mid - 1], [mid + 1, n - 2]]; // inner cells of each half, column/row "mid" stays a gap
+    for (const [ya, yb] of ranges) for (const [xa, xb] of ranges) {
+      const spots = [];
+      for (let y0 = ya; y0 + sz - 1 <= yb; y0++) for (let x0 = xa; x0 + sz - 1 <= xb; x0++) {
+        if (clearOf(x0, y0, sz)) spots.push({ x0, y0, sz });
+      }
+      if (spots.length) zones.push(spots[Math.floor(Math.random() * spots.length)]);
+    }
+  }
+  for (const { x0, y0, sz } of zones) for (let y = y0; y < y0 + sz; y++) for (let x = x0; x < x0 + sz; x++) dark[y][x] = true;
+  // the key must sit in the shade: if this maze left no room for the zones, make a new maze
+  const wantZones = cfg.dark?.mode === "single" ? 1 : cfg.dark?.mode === "quadrants" ? 4 : 0;
+  if (zones.length < wantZones) return buildLevel(idx);
+
+  // key = cell that is far from both start and exit (forces a detour);
+  // on stages with keyInDark the key is always inside a dark zone
+  const keyPool = cfg.keyInDark && zones.length ? cells.filter(([x, y]) => dark[y][x]) : cells;
+  let key = null, best = -1;
+  for (const [x, y] of keyPool) {
+    if ((x === exit[0] && y === exit[1]) || (x === start[0] && y === start[1])) continue;
+    const s = Math.min(fromStart[y][x], fromExit[y][x]) + Math.random() * 0.5;
+    if (s > best) { best = s; key = [x, y]; }
+  }
+
+  const used = new Set([start, exit, key].map(([x, y]) => `${x},${y}`));
+  const free = shuffle(cells.filter(([x, y]) => !used.has(`${x},${y}`) && fromStart[y][x] > 1));
+  const cookies = free.slice(0, cfg.cookies).map(([x, y]) => ({ x, y, got: false }));
+
+  // enemies: ping-pong along a short path away from the start
+  const enemies = [];
+  const spawnable = shuffle(cells.filter(([x, y]) => fromStart[y][x] >= 6 && !(x === exit[0] && y === exit[1])));
+  for (const c of spawnable) {
+    if (enemies.length >= cfg.enemies) break;
+    if (enemies.some((e) => Math.abs(e.path[0][0] - c[0]) + Math.abs(e.path[0][1] - c[1]) < 4)) continue;
+    const { dist, prev } = bfs(g, ...c);
+    const targets = cells.filter(([x, y]) => dist[y][x] >= 4 && dist[y][x] <= 7);
+    if (!targets.length) continue;
+    let cur = targets[Math.floor(Math.random() * targets.length)];
+    const path = [];
+    while (cur) { path.unshift(cur); cur = prev[cur[1]][cur[0]]; }
+    enemies.push({ path, i: 0, dir: 1, t: 0, px: path[0][0], py: path[0][1] });
+  }
+
+  // tile variants, fixed per level so they do not flicker
+  const variant = g.map((row) => row.map((v) => (v === WALL ? (Math.random() < 0.1 ? 4 : 2 + (Math.random() < 0.5 ? 1 : 0)) : (Math.random() < 0.5 ? 0 : 1))));
+
+  return {
+    cfg, n, g, exit, key, cookies, enemies, variant, dark, zones,
+    darkness: 0,
+    hasKey: false,
+    timeLeft: cfg.time,
+    player: { x: start[0], y: start[1], px: start[0], py: start[1], moving: false, from: null, to: null, t: 0, dir: "down", anim: 0 },
+    invuln: 0,
+    shake: 0,
+    floats: [],
+    bubble: 0,
+    elapsed: 0,
+  };
+}
+
+/* ------------------------------------------------------------------ *
+ * Input
+ * ------------------------------------------------------------------ */
+const held = []; // stack of held directions, last = newest
+let queued = null;
+
+function press(dir) {
+  if (!held.includes(dir)) held.push(dir);
+  queued = dir;
+}
+function release(dir) {
+  const i = held.indexOf(dir);
+  if (i >= 0) held.splice(i, 1);
+}
+function clearInput() { held.length = 0; queued = null; }
+
+const KEYMAP = {
+  ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
+  KeyW: "up", KeyS: "down", KeyA: "left", KeyD: "right",
+};
+
+addEventListener("keydown", (e) => {
+  if (document.activeElement?.id === "nickname") return;
+  const dir = KEYMAP[e.code];
+  if (dir) {
+    e.preventDefault();
+    if (state === "play") press(dir);
+    return;
+  }
+  if (e.code === "Escape" || e.code === "KeyP") {
+    if (state === "play") pause();
+    else if (state === "pause") resume();
+  }
+  if (e.code === "Enter" || e.code === "Space") {
+    const visible = Object.values(screens).find((s) => !s.classList.contains("hidden"));
+    const primary = visible?.querySelector(".btn.primary");
+    if (primary && state !== "play") { e.preventDefault(); primary.click(); }
+  }
+});
+addEventListener("keyup", (e) => { const dir = KEYMAP[e.code]; if (dir) release(dir); });
+addEventListener("blur", () => { clearInput(); if (state === "play") pause(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden && state === "play") pause(); });
+
+// D-pad (hold to keep walking)
+dpad.querySelectorAll(".dp").forEach((b) => {
+  const dir = b.dataset.dir;
+  const down = (e) => { e.preventDefault(); b.classList.add("active"); if (state === "play") press(dir); };
+  const up = (e) => { e.preventDefault(); b.classList.remove("active"); release(dir); };
+  b.addEventListener("pointerdown", down);
+  b.addEventListener("pointerup", up);
+  b.addEventListener("pointercancel", up);
+  b.addEventListener("pointerleave", up);
+});
+
+// Swipe on the maze: one swipe = keep walking that way until the finger lifts
+let swipe = null;
+canvas.addEventListener("pointerdown", (e) => { swipe = { x: e.clientX, y: e.clientY, dir: null }; });
+canvas.addEventListener("pointermove", (e) => {
+  if (!swipe || state !== "play") return;
+  const dx = e.clientX - swipe.x, dy = e.clientY - swipe.y;
+  if (Math.hypot(dx, dy) < 18) return;
+  const dir = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : (dy > 0 ? "down" : "up");
+  if (dir !== swipe.dir) {
+    if (swipe.dir) release(swipe.dir);
+    press(dir);
+    swipe.dir = dir;
+  }
+  swipe.x = e.clientX; swipe.y = e.clientY;
+});
+const endSwipe = () => { if (swipe?.dir) release(swipe.dir); swipe = null; };
+canvas.addEventListener("pointerup", endSwipe);
+canvas.addEventListener("pointercancel", endSwipe);
+
+/* ------------------------------------------------------------------ *
+ * Update
+ * ------------------------------------------------------------------ */
+const walkable = (x, y) => level.g[y]?.[x] === FLOOR;
+
+function tryStartMove(p) {
+  const dir = queued || held[held.length - 1];
+  queued = null;
+  if (!dir) return false;
+  p.dir = dir;
+  const [dx, dy] = DIRS[dir];
+  if (!walkable(p.x + dx, p.y + dy)) return false;
+  p.moving = true;
+  p.from = [p.x, p.y];
+  p.to = [p.x + dx, p.y + dy];
+  p.t = 0;
+  return true;
+}
+
+function onArrive(p) {
+  for (const c of level.cookies) {
+    if (!c.got && c.x === p.x && c.y === p.y) {
+      c.got = true;
+      run.cookies++;
+      addScore(SCORE.cookie, p.x, p.y);
+    }
+  }
+  if (!level.hasKey && p.x === level.key[0] && p.y === level.key[1]) {
+    level.hasKey = true;
+    $("key-icon").src = "assets/key.png";
+    $("hud-key").classList.add("got");
+    toast("🔑 문이 열렸어!");
+  }
+  if (p.x === level.exit[0] && p.y === level.exit[1]) {
+    if (level.hasKey) stageClear();
+    else if (level.bubble <= 0) level.bubble = 1.2;
+  }
+}
+
+function addScore(v, x, y) {
+  run.score += v;
+  level.floats.push({ text: `+${v}`, x: x + 0.5, y: y + 0.2, t: 0 });
+  updateHud();
+}
+
+function update(dt) {
+  const L = level;
+  L.elapsed += dt;
+  L.timeLeft -= dt;
+  if (L.timeLeft <= 0) { L.timeLeft = 0; updateHud(); return gameOver("시간 초과!"); }
+
+  // player
+  const p = L.player;
+  let budget = dt * PLAYER_SPEED;
+  if (!p.moving) tryStartMove(p);
+  while (p.moving && budget > 0) {
+    const step = Math.min(budget, 1 - p.t);
+    p.t += step;
+    budget -= step;
+    p.anim += step;
+    if (p.t >= 1) {
+      [p.x, p.y] = p.to;
+      p.moving = false;
+      onArrive(p);
+      if (state !== "play") return;
+      if (!tryStartMove(p)) break;
+    }
+  }
+  if (p.moving) {
+    p.px = p.from[0] + (p.to[0] - p.from[0]) * p.t;
+    p.py = p.from[1] + (p.to[1] - p.from[1]) * p.t;
+  } else { p.px = p.x; p.py = p.y; p.anim = 0; }
+
+  // enemies
+  for (const e of L.enemies) {
+    e.t += dt * ENEMY_SPEED;
+    while (e.t >= 1) {
+      e.t -= 1;
+      e.i += e.dir;
+      if (e.i <= 0 || e.i >= e.path.length - 1) { e.i = Math.max(0, Math.min(e.path.length - 1, e.i)); e.dir *= -1; }
+    }
+    const a = e.path[e.i], b = e.path[Math.max(0, Math.min(e.path.length - 1, e.i + e.dir))];
+    e.px = a[0] + (b[0] - a[0]) * e.t;
+    e.py = a[1] + (b[1] - a[1]) * e.t;
+    if (L.invuln <= 0 && Math.hypot(e.px - p.px, e.py - p.py) < 0.7) hit();
+    if (state !== "play") return;
+  }
+
+  const inDark = L.dark[Math.round(p.py)][Math.round(p.px)];
+  L.darkness = Math.max(0, Math.min(1, L.darkness + (inDark ? dt : -dt) / DARK_FADE));
+
+  L.invuln = Math.max(0, L.invuln - dt);
+  L.shake = Math.max(0, L.shake - dt);
+  L.bubble = Math.max(0, L.bubble - dt);
+  L.floats = L.floats.filter((f) => (f.t += dt) < 0.9);
+  updateHud();
+}
+
+function hit() {
+  run.hearts--;
+  level.invuln = INVULN;
+  level.shake = 0.3;
+  if (navigator.vibrate) navigator.vibrate(80);
+  updateHud();
+  if (run.hearts <= 0) gameOver("하트를 모두 잃었어…");
+  else toast("콜록! 먼지 뭉치에 부딪혔어");
+}
+
+/* ------------------------------------------------------------------ *
+ * Render
+ * ------------------------------------------------------------------ */
+let scale = 1;
+let darkCanvas = null;
+
+function resize() {
+  if (!level) return;
+  const px = level.n * TILE;
+  const hudH = hud.classList.contains("hidden") ? 0 : hud.offsetHeight;
+  const padH = dpad.classList.contains("hidden") ? 0 : dpad.offsetHeight;
+  const availW = innerWidth - 24;
+  const availH = innerHeight - hudH - padH - 24;
+  let k = Math.min(availW, availH) / px;
+  if (k >= 2) k = Math.floor(k); // integer scale keeps pixels crisp
+  k = Math.max(k, 0.5);
+  scale = k;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = `${Math.round(px * k)}px`;
+  canvas.style.height = `${Math.round(px * k)}px`;
+  canvas.width = Math.round(px * k * dpr);
+  canvas.height = Math.round(px * k * dpr);
+}
+addEventListener("resize", resize);
+
+function sprite(img, sx, sy, x, y) {
+  ctx.drawImage(img, sx, sy, 16, 16, Math.round(x * TILE), Math.round(y * TILE), 16, 16);
+}
+
+function render() {
+  if (!level) return;
+  const L = level;
+  const dpr = window.devicePixelRatio || 1;
+  const k = (canvas.width / (L.n * TILE));
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  let ox = 0, oy = 0;
+  if (L.shake > 0) { ox = (Math.random() - 0.5) * 3; oy = (Math.random() - 0.5) * 3; }
+  ctx.setTransform(k, 0, 0, k, ox * k, oy * k);
+  ctx.imageSmoothingEnabled = false;
+
+  const t = performance.now() / 1000;
+  for (let y = 0; y < L.n; y++) for (let x = 0; x < L.n; x++) {
+    const v = L.dark[y][x] && L.g[y][x] === FLOOR ? 5 : L.variant[y][x];
+    sprite(IMG.tiles, v * 16, 0, x, y);
+    if (L.dark[y][x] && L.g[y][x] === WALL) {
+      ctx.fillStyle = "rgba(60, 40, 95, 0.45)";
+      ctx.fillRect(x * TILE, y * TILE, TILE, TILE);
+    }
+  }
+  // door
+  sprite(IMG.door, L.hasKey ? 16 : 0, 0, L.exit[0], L.exit[1]);
+  // key (bobbing + sparkle)
+  if (!L.hasKey) sprite(IMG.key, 0, 0, L.key[0], L.key[1] + Math.sin(t * 4) * 0.06);
+  // cookies
+  for (const c of L.cookies) if (!c.got) sprite(IMG.cookie, 0, 0, c.x, c.y + Math.sin(t * 3 + c.x) * 0.05);
+  // enemies
+  const ef = Math.floor(t * 4) % 2;
+  for (const e of L.enemies) sprite(IMG.kollok, ef * 16, 0, e.px, e.py);
+  // player
+  const p = L.player;
+  const visible = L.invuln <= 0 || Math.floor(L.invuln * 10) % 2 === 0;
+  if (visible) {
+    const frame = p.moving || p.anim > 0 ? Math.floor(p.anim * 2) % 4 : 0;
+    sprite(IMG.mochi, frame * 16, SHEET_ROW[p.dir] * 16, p.px, p.py);
+  }
+
+  // darkness: everything except a soft circle around Mochi goes black
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  if (L.darkness > 0) {
+    if (!darkCanvas || darkCanvas.width !== canvas.width || darkCanvas.height !== canvas.height) {
+      darkCanvas = document.createElement("canvas");
+      darkCanvas.width = canvas.width;
+      darkCanvas.height = canvas.height;
+    }
+    const d = darkCanvas.getContext("2d");
+    d.globalCompositeOperation = "source-over";
+    d.clearRect(0, 0, darkCanvas.width, darkCanvas.height);
+    d.fillStyle = `rgba(10, 6, 20, ${L.darkness})`;
+    d.fillRect(0, 0, darkCanvas.width, darkCanvas.height);
+    const cx = (p.px + 0.5) * TILE * k + ox * k, cy = (p.py + 0.5) * TILE * k + oy * k;
+    const r = LIGHT_RADIUS * TILE * k;
+    const grad = d.createRadialGradient(cx, cy, r * 0.55, cx, cy, r);
+    grad.addColorStop(0, "rgba(0,0,0,1)");
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    d.globalCompositeOperation = "destination-out";
+    d.fillStyle = grad;
+    d.beginPath(); d.arc(cx, cy, r, 0, Math.PI * 2); d.fill();
+    ctx.drawImage(darkCanvas, 0, 0);
+  }
+
+  // text (drawn at device resolution so it stays sharp)
+  ctx.setTransform(1, 0, 0, 1, ox * k, oy * k);
+  const fs = Math.max(11 * dpr, Math.round(TILE * k * 0.55));
+  ctx.font = `700 ${fs}px Galmuri11, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.lineJoin = "round";
+  for (const f of L.floats) {
+    const a = 1 - f.t / 0.9;
+    ctx.globalAlpha = a;
+    const X = f.x * TILE * k, Y = (f.y - f.t * 0.9) * TILE * k;
+    ctx.lineWidth = Math.max(3, fs / 4);
+    ctx.strokeStyle = "#4a3550"; ctx.strokeText(f.text, X, Y);
+    ctx.fillStyle = "#ffd45c"; ctx.fillText(f.text, X, Y);
+  }
+  ctx.globalAlpha = 1;
+  if (L.bubble > 0) {
+    const msg = "열쇠가 필요해!";
+    const X = (p.px + 0.5) * TILE * k, Y = (p.py - 0.25) * TILE * k;
+    const w = ctx.measureText(msg).width + fs;
+    ctx.fillStyle = "#fff8f0"; ctx.strokeStyle = "#4a3550"; ctx.lineWidth = Math.max(2, fs / 6);
+    const bx = Math.min(Math.max(X - w / 2, 2), canvas.width - w - 2);
+    ctx.beginPath(); ctx.roundRect(bx, Y - fs * 1.4, w, fs * 1.6, fs * 0.4); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = "#4a3550"; ctx.fillText(msg, bx + w / 2, Y - fs * 0.15);
+  }
+}
+
+/* ------------------------------------------------------------------ *
+ * HUD
+ * ------------------------------------------------------------------ */
+function updateHud() {
+  const hearts = $("hud-hearts");
+  const want = [0, 1, 2].map((i) => (i < run.hearts ? "heart" : "heart_empty")).join();
+  if (hearts.dataset.v !== want) {
+    hearts.dataset.v = want;
+    hearts.innerHTML = want.split(",").map((n) => `<img src="assets/${n}.png" alt="" />`).join("");
+  }
+  const secs = Math.ceil(level?.timeLeft ?? 0);
+  $("time-val").textContent = secs;
+  $("hud-time").classList.toggle("danger", secs <= 10);
+  $("score-val").textContent = run.score;
+}
+
+/* ------------------------------------------------------------------ *
+ * Flow
+ * ------------------------------------------------------------------ */
+function startRun() {
+  newRun();
+  stageIdx = 0;
+  startStage();
+}
+
+function startStage() {
+  level = buildLevel(stageIdx);
+  clearInput();
+  $("key-icon").src = "assets/key_grey.png";
+  $("hud-key").classList.remove("got");
+  hud.classList.remove("hidden");
+  $("stage-wrap").classList.remove("hidden");
+  dpad.classList.toggle("hidden", !isTouch);
+  resize();
+  updateHud();
+  $("card-title").textContent = `STAGE ${stageIdx + 1}`;
+  $("card-time").textContent = `제한 시간 ${level.cfg.time}초`;
+  state = "card";
+  show("card");
+  setTimeout(() => { if (state === "card") { state = "play"; hideScreens(); } }, 1500);
+}
+
+function stageClear() {
+  run.clears++;
+  const bonus = Math.floor(level.timeLeft) * SCORE.perSecond;
+  run.timeBonus += bonus;
+  run.score += SCORE.clear + bonus;
+  updateHud();
+  if (stageIdx < STAGES.length - 1) {
+    toast(`STAGE ${stageIdx + 1} 클리어! +${SCORE.clear + bonus}`);
+    stageIdx++;
+    state = "card";
+    setTimeout(startStage, 900);
+  } else {
+    run.score += run.hearts * SCORE.perHeart;
+    finish(true);
+  }
+}
+
+function gameOver(reason) {
+  toast(reason, 1800);
+  finish(false);
+}
+
+function finish(won) {
+  state = "over";
+  clearInput();
+  $("result-title").textContent = won ? "🏠 집에 도착!" : "게임 오버";
+  const rows = [
+    [`생선 쿠키 ${run.cookies}개`, run.cookies * SCORE.cookie],
+    [`스테이지 클리어 ${run.clears}회`, run.clears * SCORE.clear],
+    ["남은 시간 보너스", run.timeBonus],
+  ];
+  if (won) rows.push([`남은 하트 ${run.hearts}개`, run.hearts * SCORE.perHeart]);
+  $("result-table").innerHTML = rows.map(([a, b]) => `<tr><td>${a}</td><td>${b}</td></tr>`).join("");
+  $("result-total").textContent = run.score;
+  $("submit-msg").textContent = "";
+  $("btn-submit").disabled = false;
+  $("nickname").value = localStorage.getItem("mochi-nick") || "";
+  resultCatDir = won ? "down" : "up";
+  setTimeout(() => {
+    hud.classList.add("hidden");
+    dpad.classList.add("hidden");
+    show("result");
+  }, won ? 300 : 900);
+}
+
+function pause() {
+  state = "pause";
+  clearInput();
+  show("pause");
+}
+function resume() {
+  state = "play";
+  hideScreens();
+  last = performance.now();
+}
+
+let lastSubmittedId = null;
+async function showRanking() {
+  show("rank");
+  $("rank-mode").textContent = isOnline() ? "불러오는 중…" : "온라인 랭킹 연결 전이라 이 기기의 기록만 보여요.";
+  const list = $("rank-list");
+  list.innerHTML = "";
+  try {
+    const rows = await topScores();
+    if (isOnline()) $("rank-mode").textContent = "전체 플레이어 랭킹";
+    list.innerHTML = rows.length
+      ? rows.map((r, i) => `<li class="${r.id === lastSubmittedId ? "me" : ""}"><span>${i + 1}. ${escapeHtml(r.nickname)}</span><b>${r.score}</b></li>`).join("")
+      : `<li class="empty">아직 기록이 없어요. 첫 번째 주인공이 되어 보세요!</li>`;
+  } catch (err) {
+    console.error(err);
+    $("rank-mode").textContent = "랭킹을 불러오지 못했어요. 잠시 후 다시 시도해 주세요.";
+  }
+}
+
+function escapeHtml(s) {
+  return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+$("btn-start").onclick = startRun;
+$("btn-rank-title").onclick = () => { lastSubmittedId = null; showRanking(); };
+$("btn-rank-title2").onclick = () => { state = "title"; $("stage-wrap").classList.add("hidden"); show("title"); };
+$("btn-rank-retry").onclick = startRun;
+$("btn-retry").onclick = startRun;
+$("btn-resume").onclick = resume;
+$("btn-quit").onclick = () => { state = "title"; $("stage-wrap").classList.add("hidden"); hud.classList.add("hidden"); dpad.classList.add("hidden"); show("title"); };
+$("pause-btn").onclick = () => { if (state === "play") pause(); };
+$("name-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const nick = $("nickname").value.trim().slice(0, 10);
+  if (!nick) return;
+  $("btn-submit").disabled = true;
+  $("submit-msg").textContent = "등록 중…";
+  try {
+    localStorage.setItem("mochi-nick", nick);
+    const row = await submitScore(nick, run.score, run.clears + (run.clears < STAGES.length ? 1 : 0));
+    lastSubmittedId = row.id;
+    showRanking();
+  } catch (err) {
+    console.error(err);
+    $("submit-msg").textContent = "등록에 실패했어요. 다시 눌러 주세요.";
+    $("btn-submit").disabled = false;
+  }
+};
+
+/* ------------------------------------------------------------------ *
+ * Little cats on the title/result screens
+ * ------------------------------------------------------------------ */
+let resultCatDir = "down";
+function drawMiniCat(id, dir, walking) {
+  const c = $(id);
+  if (c.closest(".screen").classList.contains("hidden")) return;
+  const g = c.getContext("2d");
+  g.imageSmoothingEnabled = false;
+  g.clearRect(0, 0, c.width, c.height);
+  const frame = walking ? Math.floor(performance.now() / 160) % 4 : 0;
+  g.drawImage(IMG.mochi, frame * 16, SHEET_ROW[dir] * 16, 16, 16, 0, 0, c.width, c.height);
+}
+
+/* ------------------------------------------------------------------ *
+ * Main loop
+ * ------------------------------------------------------------------ */
+let last = performance.now();
+function loop(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  if (state === "play") update(dt);
+  render();
+  drawMiniCat("title-cat", "down", true);
+  drawMiniCat("result-cat", resultCatDir, true);
+  requestAnimationFrame(loop);
+}
+
+loadImages(["mochi", "kollok", "tiles", "door", "key", "key_grey", "cookie", "heart", "heart_empty", "clock"])
+  .then(() => { show("title"); requestAnimationFrame(loop); })
+  .catch((err) => { document.body.innerHTML = `<p style="padding:24px">${err.message}</p>`; });
+
+// test hook (used by QA scripts only)
+window.__mochi = { get state() { return state; }, get level() { return level; }, get run() { return run; }, STAGES, build: buildLevel };

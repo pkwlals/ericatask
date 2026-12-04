@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <title>모찌의 털실 숲 탈출</title>
+  <link rel="icon" href="assets/cookie.png" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="app">
+    <!-- HUD -->
+    <header id="hud" class="hidden">
+      <div class="hud-item" id="hud-hearts"></div>
+      <div class="hud-item" id="hud-time"><img src="assets/clock.png" alt="" /><span id="time-val">60</span></div>
+      <div class="hud-item" id="hud-score"><img src="assets/cookie.png" alt="" /><span id="score-val">0</span></div>
+      <div class="hud-item" id="hud-key"><img id="key-icon" src="assets/key_grey.png" alt="열쇠" /></div>
+      <button id="pause-btn" class="icon-btn" aria-label="일시정지">II</button>
+    </header>
+
+    <main id="stage-wrap" class="hidden">
+      <canvas id="game"></canvas>
+    </main>
+
+    <!-- Mobile D-pad -->
+    <div id="dpad" class="hidden" aria-hidden="true">
+      <button data-dir="up" class="dp up">▲</button>
+      <button data-dir="left" class="dp left">◀</button>
+      <button data-dir="right" class="dp right">▶</button>
+      <button data-dir="down" class="dp down">▼</button>
+    </div>
+
+    <!-- Screens -->
+    <section id="screen-title" class="screen">
+      <h1>모찌의<br />털실 숲 탈출</h1>
+      <canvas id="title-cat" width="96" height="96"></canvas>
+      <p class="story">털실 공을 쫓다 숲 미로에 들어온 아기 고양이 모찌.<br />황금 열쇠를 찾아 집으로 돌아가자!</p>
+      <button id="btn-start" class="btn primary">▶ START</button>
+      <button id="btn-rank-title" class="btn">랭킹 보기</button>
+      <p class="hint">PC: 방향키 / WASD · 휴대폰: 아래 방향 버튼 또는 스와이프</p>
+    </section>
+
+    <section id="screen-card" class="screen hidden">
+      <h2 id="card-title">STAGE 1</h2>
+      <p id="card-time">제한 시간 60초</p>
+      <p class="card-goal"><img src="assets/key.png" alt="" /> 열쇠를 찾아 문으로!</p>
+    </section>
+
+    <section id="screen-pause" class="screen hidden">
+      <h2>일시정지</h2>
+      <button id="btn-resume" class="btn primary">계속하기</button>
+      <button id="btn-quit" class="btn">타이틀로</button>
+    </section>
+
+    <section id="screen-result" class="screen hidden">
+      <h2 id="result-title">집에 도착!</h2>
+      <canvas id="result-cat" width="96" height="96"></canvas>
+      <table id="result-table"></table>
+      <p class="total">총점 <b id="result-total">0</b></p>
+      <form id="name-form">
+        <input id="nickname" maxlength="10" placeholder="닉네임 (최대 10자)" autocomplete="off" required />
+        <button type="submit" id="btn-submit" class="btn primary">랭킹 등록</button>
+      </form>
+      <p id="submit-msg" class="msg"></p>
+      <button id="btn-retry" class="btn">등록 안 하고 다시 하기</button>
+    </section>
+
+    <section id="screen-rank" class="screen hidden">
+      <h2>🏆 랭킹 TOP 10</h2>
+      <p id="rank-mode" class="msg"></p>
+      <ol id="rank-list"></ol>
+      <button id="btn-rank-retry" class="btn primary">다시 하기</button>
+      <button id="btn-rank-title2" class="btn">타이틀로</button>
+    </section>
+
+    <div id="toast" class="hidden"></div>
+  </div>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>

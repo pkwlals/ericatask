@@ -1,0 +1,36 @@
+# 모찌의 털실 숲 탈출
+
+길을 잃은 아기 고양이 **모찌**가 매번 모양이 바뀌는 미로에서 황금 열쇠를 찾아 집으로 돌아가는 2D 픽셀 미로 탈출 게임.
+
+- 3개 스테이지 (9×9 → 13×13 → 17×17), 제한 시간 25/40/60초
+- 방해꾼 먼지 뭉치 "콜록이" 1/3/5마리, 부딪히면 하트 −1
+- 스테이지 2·3에는 어둠 구역 "그늘 숲" — 들어가 있는 동안 모찌 주변만 보임, 열쇠는 반드시 그늘 숲 안
+- 온라인 랭킹 (Supabase)
+- 조작: PC 방향키/WASD, 휴대폰 화면 방향 버튼·스와이프
+
+## AI 에이전트 팀으로 제작
+| 에이전트 | 역할 | 결과물 |
+|---|---|---|
+| A Game Director | 기획·밸런스 | `docs/game-design.md` |
+| B Art Director | 아트 스타일·스프라이트 | `docs/art-guide.md`, `assets/`, `tools/make_sprites.py` |
+| C UX/UI Designer | 화면 흐름·조작·HUD | `docs/ux-spec.md` |
+| D Game Developer | 구현·Supabase·배포 | `index.html`, `style.css`, `src/` |
+| E QA Tester | 테스트·수정 요청 | `docs/qa-report.md` |
+
+각 에이전트 정의는 `agents/` 폴더(ROLE / Goal / Input / Tools / Workflow / Output / Evaluation / Constraints).
+
+## 구조
+```
+index.html, style.css     게임 화면
+src/main.js               게임 로직 (미로 생성, 이동, 콜록이, 그늘 숲, 화면 흐름)
+src/ranking.js            랭킹 저장·조회 (Supabase, 미설정 시 이 기기에 저장)
+src/config.js             Supabase URL·anon 키
+assets/                   픽셀 스프라이트 (코드로 그림, 이미지 생성 AI 미사용)
+fonts/                    Galmuri11 픽셀 폰트 (SIL OFL 1.1)
+```
+
+## 배포
+GitHub → Vercel (빌드 설정 없음, 정적 사이트).
+
+## 크레딧
+- 폰트: [Galmuri](https://github.com/quiple/galmuri) by Lee Minseo, SIL Open Font License 1.1
