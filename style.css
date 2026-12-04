@@ -206,3 +206,10 @@ h2 { font-size: 28px; margin: 0; }
 
 .sound-btn { font-size: 16px; padding: 0; }
 .title-sound { position: absolute; top: 16px; right: 16px; width: 44px; height: 44px; font-size: 20px; }
+.music-btn { font-size: 16px; padding: 0; position: relative; }
+.music-btn.off { opacity: 0.4; }
+.music-btn.off::after {
+  content: ""; position: absolute; left: 15%; right: 15%; top: 50%;
+  border-top: 3px solid var(--ink); transform: rotate(-35deg);
+}
+.title-music { position: absolute; top: 16px; right: 68px; width: 44px; height: 44px; font-size: 20px; }

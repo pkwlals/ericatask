@@ -1,6 +1,7 @@
 // 모찌의 털실 숲 탈출 — Agent D (Game Developer)
 import { submitScore, topScores, isOnline } from "./ranking.js";
 import { sfx, unlock as unlockAudio, isMuted, setMuted } from "./sound.js";
+import * as music from "./music.js";
 
 /* ------------------------------------------------------------------ *
  * Config (game-design.md v1.0)
@@ -12,6 +13,7 @@ const STAGES = [
   // stage 3: four small shade zones, one in each quarter of the maze
   { size: 17, time: 60, cookies: 12, enemies: 5, dark: { mode: "quadrants", size: 4 }, keyInDark: true },
 ];
+const STAGE_TEMPO = [1, 1.09, 1.18]; // play music speeds up a little each stage
 const LIGHT_RADIUS = 2.5; // tiles visible around Mochi inside a dark zone
 const DARK_FADE = 0.3; // seconds to fade in / out
 const SCORE = { cookie: 100, clear: 500, perSecond: 10, perHeart: 300 };
@@ -248,6 +250,7 @@ addEventListener("keydown", (e) => {
   if (document.activeElement?.id === "nickname") return;
   unlockAudio();
   if (e.code === "KeyM") { toggleMute(); return; }
+  if (e.code === "KeyB") { toggleMusic(); return; }
   const dir = KEYMAP[e.code];
   if (dir) {
     e.preventDefault();
@@ -391,6 +394,7 @@ function update(dt) {
   const inDark = L.dark[Math.round(p.py)][Math.round(p.px)];
   if (inDark && !L.wasInDark) sfx.darkIn();
   L.wasInDark = inDark;
+  music.setMuffled(inDark);
   L.darkness = Math.max(0, Math.min(1, L.darkness + (inDark ? dt : -dt) / DARK_FADE));
 
   L.invuln = Math.max(0, L.invuln - dt);
@@ -543,6 +547,7 @@ function updateHud() {
   const secs = Math.ceil(level?.timeLeft ?? 0);
   if (state === "play" && secs <= 10 && secs > 0 && secs !== lastTickSec) sfx.tick();
   lastTickSec = secs;
+  if (state === "play") music.setBoost(secs <= 10);
   $("time-val").textContent = secs;
   $("hud-time").classList.toggle("danger", secs <= 10);
   $("score-val").textContent = run.score;
@@ -571,6 +576,7 @@ function startStage() {
   $("card-time").textContent = `제한 시간 ${level.cfg.time}초`;
   state = "card";
   show("card");
+  music.play("stage", { bpmMul: STAGE_TEMPO[stageIdx] });
   setTimeout(() => { if (state === "card") { state = "play"; hideScreens(); } }, 1500);
 }
 
@@ -582,12 +588,14 @@ function stageClear() {
   updateHud();
   if (stageIdx < STAGES.length - 1) {
     toast(`STAGE ${stageIdx + 1} 클리어! +${SCORE.clear + bonus}`);
+    music.stop();
     sfx.clear();
     stageIdx++;
     state = "card";
     setTimeout(startStage, 900);
   } else {
     run.score += run.hearts * SCORE.perHeart;
+    music.stop();
     sfx.ending();
     finish(true);
   }
@@ -595,6 +603,7 @@ function stageClear() {
 
 function gameOver(reason) {
   toast(reason, 1800);
+  music.stop();
   sfx.gameOver();
   finish(false);
 }
@@ -615,6 +624,7 @@ function finish(won) {
   $("btn-submit").disabled = false;
   $("nickname").value = localStorage.getItem("mochi-nick") || "";
   resultCatDir = won ? "down" : "up";
+  music.play("title", { delay: won ? 1.9 : 1.2 });
   setTimeout(() => {
     hud.classList.add("hidden");
     dpad.classList.add("hidden");
@@ -625,11 +635,13 @@ function finish(won) {
 function pause() {
   state = "pause";
   clearInput();
+  music.pause();
   show("pause");
 }
 function resume() {
   state = "play";
   hideScreens();
+  music.resume();
   last = performance.now();
 }
 
@@ -657,9 +669,10 @@ function escapeHtml(s) {
 
 document.querySelectorAll("button").forEach((b) => b.addEventListener("pointerdown", () => {
   unlockAudio();
-  if (!b.classList.contains("dp") && !b.classList.contains("sound-btn")) sfx.click();
+  if (!b.classList.contains("dp") && !b.classList.contains("sound-btn") && !b.classList.contains("music-btn")) sfx.click();
 }));
 canvas.addEventListener("pointerdown", unlockAudio);
+document.addEventListener("pointerdown", unlockAudio); // any first tap starts the title music
 
 function toggleMute() {
   unlockAudio();
@@ -676,13 +689,27 @@ function syncMuteButtons() {
 document.querySelectorAll(".sound-btn").forEach((b) => (b.onclick = toggleMute));
 syncMuteButtons();
 
+function toggleMusic() {
+  unlockAudio();
+  music.setEnabled(!music.isEnabled());
+  syncMusicButtons();
+}
+function syncMusicButtons() {
+  document.querySelectorAll(".music-btn").forEach((b) => {
+    b.classList.toggle("off", !music.isEnabled());
+    b.setAttribute("aria-label", music.isEnabled() ? "배경음악 끄기" : "배경음악 켜기");
+  });
+}
+document.querySelectorAll(".music-btn").forEach((b) => (b.onclick = toggleMusic));
+syncMusicButtons();
+
 $("btn-start").onclick = startRun;
 $("btn-rank-title").onclick = () => { lastSubmittedId = null; showRanking(); };
-$("btn-rank-title2").onclick = () => { state = "title"; $("stage-wrap").classList.add("hidden"); show("title"); };
+$("btn-rank-title2").onclick = () => { state = "title"; music.ensure("title"); $("stage-wrap").classList.add("hidden"); show("title"); };
 $("btn-rank-retry").onclick = startRun;
 $("btn-retry").onclick = startRun;
 $("btn-resume").onclick = resume;
-$("btn-quit").onclick = () => { state = "title"; $("stage-wrap").classList.add("hidden"); hud.classList.add("hidden"); dpad.classList.add("hidden"); show("title"); };
+$("btn-quit").onclick = () => { state = "title"; music.play("title"); $("stage-wrap").classList.add("hidden"); hud.classList.add("hidden"); dpad.classList.add("hidden"); show("title"); };
 $("pause-btn").onclick = () => { if (state === "play") pause(); };
 $("name-form").onsubmit = async (e) => {
   e.preventDefault();
@@ -731,7 +758,7 @@ function loop(now) {
 }
 
 loadImages(["mochi", "kollok", "tiles", "door", "key", "key_grey", "cookie", "heart", "heart_empty", "clock"])
-  .then(() => { show("title"); requestAnimationFrame(loop); })
+  .then(() => { show("title"); music.play("title"); requestAnimationFrame(loop); })
   .catch((err) => { document.body.innerHTML = `<p style="padding:24px">${err.message}</p>`; });
 
 // test hook (used by QA scripts only)

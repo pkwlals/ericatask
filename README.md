@@ -6,7 +6,7 @@
 - 방해꾼 먼지 뭉치 "콜록이" 1/3/5마리, 부딪히면 하트 −1
 - 스테이지 2·3에는 어둠 구역 "그늘 숲" — 들어가 있는 동안 모찌 주변만 보임, 열쇠는 반드시 그늘 숲 안
 - 온라인 랭킹 (Supabase)
-- 8비트 효과음 9종 (Web Audio 합성, 🔊 버튼·M 키로 켜기/끄기)
+- 8비트 효과음 9종 + 직접 작곡한 배경음악 2곡 (Web Audio 합성 / 🔊·M 전체 소리, 🎵·B 배경음악 켜기·끄기)
 - 조작: PC 방향키/WASD, 휴대폰 화면 방향 버튼·스와이프
 
 ## AI 에이전트 팀으로 제작
@@ -27,6 +27,7 @@ src/main.js               게임 로직 (미로 생성, 이동, 콜록이, 그�
 src/ranking.js            랭킹 저장·조회 (Supabase, 미설정 시 이 기기에 저장)
 src/config.js             Supabase URL·anon 키
 src/sound.js              효과음 (Web Audio 합성)
+src/music.js              배경음악 2곡 (악보 + 재생기)
 assets/                   픽셀 스프라이트 (코드로 그림, 이미지 생성 AI 미사용)
 fonts/                    Galmuri11 픽셀 폰트 (SIL OFL 1.1)
 ```

@@ -1,7 +1,10 @@
 // 효과음 — Web Audio로 직접 합성 (음원 파일 없음)
 const MUTE_KEY = "mochi-maze-muted";
 let ctx = null;
-let master = null;
+let master = null;   // everything (🔊)
+let sfxBus = null;   // effects
+let musicBus = null; // background music (🎵), feeds master through music.js filters
+const unlockCallbacks = [];
 let muted = false;
 try { muted = localStorage.getItem(MUTE_KEY) === "1"; } catch { /* storage unavailable */ }
 
@@ -14,9 +17,24 @@ export function unlock() {
     master = ctx.createGain();
     master.gain.value = muted ? 0 : 0.35;
     master.connect(ctx.destination);
+    sfxBus = ctx.createGain();
+    sfxBus.connect(master);
+    musicBus = ctx.createGain();
+    musicBus.connect(master);
+    unlockCallbacks.splice(0).forEach((cb) => cb());
   }
   if (ctx.state === "suspended") ctx.resume();
 }
+
+/** Run cb once audio is available (immediately if it already is). */
+export function onUnlock(cb) { if (ctx) cb(); else unlockCallbacks.push(cb); }
+export const audio = () => ({ ctx, musicBus });
+
+// stop all sound while the tab is in the background
+document.addEventListener("visibilitychange", () => {
+  if (!ctx) return;
+  if (document.hidden) ctx.suspend(); else ctx.resume();
+});
 
 export const isMuted = () => muted;
 
@@ -38,7 +56,7 @@ function tone(freq, { type = "square", at = 0, len = 0.1, vol = 0.5, slideTo = n
   g.gain.setValueAtTime(0.0001, t0);
   g.gain.exponentialRampToValueAtTime(vol, t0 + 0.01);
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + len);
-  osc.connect(g).connect(master);
+  osc.connect(g).connect(sfxBus);
   osc.start(t0);
   osc.stop(t0 + len + 0.02);
 }
@@ -57,7 +75,7 @@ function noise({ at = 0, len = 0.15, vol = 0.5, cutoff = 900 } = {}) {
   const g = ctx.createGain();
   g.gain.setValueAtTime(vol, t0);
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + len);
-  src.connect(f).connect(g).connect(master);
+  src.connect(f).connect(g).connect(sfxBus);
   src.start(t0);
 }
 
